@@ -7,13 +7,44 @@ enum ActionRunner {
     static let marker: Int64 = 0x4D_43_54_4C
     private static let source = CGEventSource(stateID: .hidSystemState)
 
+    /// Apps that act on mouse buttons 4/5 themselves (or where ⌘[ / ⌘] means something else, like
+    /// outdent in editors). Everywhere else Back/Forward is sent as ⌘[ / ⌘], which Safari, Finder,
+    /// Xcode, App Store, System Settings etc. understand.
+    private static let nativeNavigationApps = [
+        "com.google.Chrome", "com.brave.Browser", "com.microsoft.edgemac", "company.thebrowser.Browser",
+        "com.vivaldi.Vivaldi", "com.operasoftware.Opera", "org.mozilla.", "app.zen-browser.",
+        "org.chromium.Chromium", "com.microsoft.VSCode", "com.todesktop.", "com.jetbrains.",
+        "dev.zed.", "com.sublimetext.", "com.apple.Terminal", "com.googlecode.iterm2",
+        "com.mitchellh.ghostty", "dev.warp.",
+    ]
+    /// Back/Forward presses that went out as mouse buttons, so the release matches.
+    private static var heldAsMouseButton = Set<ActionKind>()
+
+    private static func frontAppUsesMouseButtons() -> Bool {
+        guard let id = NSWorkspace.shared.frontmostApplication?.bundleIdentifier else { return true }
+        return nativeNavigationApps.contains { id.hasPrefix($0) }
+    }
+
+    private static func navigate(_ kind: ActionKind, down: Bool) {
+        let button = CGMouseButton(rawValue: kind == .back ? 3 : 4)!
+        if down {
+            if frontAppUsesMouseButtons() {
+                heldAsMouseButton.insert(kind)
+                postMouse(button, down: true)
+            } else {
+                tapKey(kind == .back ? 33 : 30, flags: .maskCommand)  // ⌘[ / ⌘]
+            }
+        } else if heldAsMouseButton.remove(kind) != nil {
+            postMouse(button, down: false)
+        }
+    }
+
     static func press(_ a: ButtonAction) {
         switch a.kind {
         case .leftClick: postMouse(.left, down: true)
         case .rightClick: postMouse(.right, down: true)
         case .middleClick: postMouse(.center, down: true)
-        case .back: postMouse(CGMouseButton(rawValue: 3)!, down: true)
-        case .forward: postMouse(CGMouseButton(rawValue: 4)!, down: true)
+        case .back, .forward: navigate(a.kind, down: true)
         case .shortcut:
             if let s = a.shortcut { postKey(CGKeyCode(s.keyCode), flags: CGEventFlags(rawValue: s.flags), down: true) }
         default: fire(a.kind)
@@ -25,8 +56,7 @@ enum ActionRunner {
         case .leftClick: postMouse(.left, down: false)
         case .rightClick: postMouse(.right, down: false)
         case .middleClick: postMouse(.center, down: false)
-        case .back: postMouse(CGMouseButton(rawValue: 3)!, down: false)
-        case .forward: postMouse(CGMouseButton(rawValue: 4)!, down: false)
+        case .back, .forward: navigate(a.kind, down: false)
         case .shortcut:
             if let s = a.shortcut { postKey(CGKeyCode(s.keyCode), flags: CGEventFlags(rawValue: s.flags), down: false) }
         default: break

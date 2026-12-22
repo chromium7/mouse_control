@@ -35,6 +35,7 @@ final class MouseController {
         set { lock.lock(); _config = newValue; lock.unlock() }
     }
     private var applyGeneration = 0
+    private var permissionPoll: Timer?
 
     // Button / gesture state: main thread only.
     private var pressed = Set<UInt16>()
@@ -99,6 +100,7 @@ final class MouseController {
             if r == kIOReturnNotPermitted {
                 IOHIDRequestAccess(kIOHIDRequestTypeListenEvent)
                 setProblem("Allow Mouse Control under Privacy & Security → Input Monitoring")
+                retryWhenPermitted()
             }
             return
         }
@@ -133,6 +135,24 @@ final class MouseController {
         }
     }
 
+    /// Polls until Input Monitoring is granted, then connects to the mouse without needing a restart.
+    private func retryWhenPermitted() {
+        DispatchQueue.main.async { [self] in
+            guard permissionPoll == nil else { return }
+            permissionPoll = Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { [weak self] t in
+                guard let self, IOHIDCheckAccess(kIOHIDRequestTypeListenEvent) == kIOHIDAccessTypeGranted else { return }
+                t.invalidate()
+                self.permissionPoll = nil
+                CFRunLoopPerformBlock(self.hidLoop, CFRunLoopMode.defaultMode.rawValue) {
+                    IOHIDManagerOpen(self.manager, IOOptionBits(kIOHIDOptionsTypeNone))
+                    let devices = (IOHIDManagerCopyDevices(self.manager) as? Set<IOHIDDevice>) ?? []
+                    devices.forEach(self.deviceAdded)
+                }
+                CFRunLoopWakeUp(self.hidLoop)
+            }
+        }
+    }
+
     private func deviceRemoved(_ device: IOHIDDevice) {
         guard let m = mouse, m.hid.device == device else { return }
         mouse = nil
@@ -160,6 +180,8 @@ final class MouseController {
 
     private func apply(_ c: Config, to m: LogiMouse) {
         let systemNatural = SystemPrefs.naturalScrolling
+        // Taking over a control only makes sense if we can post events; otherwise leave it native.
+        let canAct = AXIsProcessTrusted()
         func attempt(_ what: String, _ body: () throws -> Void) {
             do { try body() } catch { log.error("\(what): \(String(describing: error))") }
         }
@@ -175,7 +197,7 @@ final class MouseController {
         }
         attempt("Wheel") {
             var mode: UInt8 = 0
-            if c.smoothScrolling {
+            if c.smoothScrolling && canAct {
                 mode = 0x03  // report to us over HID++, high resolution
             } else if (c.wheelDirection == .natural) != systemNatural {
                 mode = 0x04  // firmware inverts, so macOS' global setting is cancelled out for this mouse only
@@ -185,13 +207,13 @@ final class MouseController {
         if m.supports(.reprogControls) {
             for b in MouseButton.allCases {
                 attempt("Button \(b)") {
-                    var flags: UInt8 = 0x02 | (c.isDiverted(b) ? 0x01 : 0)
-                    if b == .gesture { flags |= 0x20 | (c.gesturesEnabled ? 0x10 : 0) }
+                    var flags: UInt8 = 0x02 | (canAct && c.isDiverted(b) ? 0x01 : 0)
+                    if b == .gesture { flags |= 0x20 | (canAct && c.gesturesEnabled ? 0x10 : 0) }
                     try m.call(.reprogControls, 3, [UInt8(b.rawValue >> 8), UInt8(b.rawValue & 0xFF), flags, 0, 0])
                 }
             }
         }
-        log.info("Settings applied")
+        log.info("Settings applied (accessibility: \(canAct))")
     }
 
     private func restoreNative(_ m: LogiMouse) {
@@ -304,7 +326,10 @@ final class MouseController {
         ThumbWheelTap.shared.setEnabled(status.connected && factor != 1 && AXIsProcessTrusted())
     }
 
-    func permissionsChanged() { updateThumbTap() }
+    func permissionsChanged() {
+        updateThumbTap()
+        scheduleApply(delay: 0)
+    }
 
     private func updateBattery(level: Int, state: UInt8) {
         DispatchQueue.main.async {

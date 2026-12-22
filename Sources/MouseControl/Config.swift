@@ -122,8 +122,14 @@ struct Config: Codable, Equatable {
     var thumbDirection = ScrollDirection.standard
     var thumbSpeed = 1.0
 
+    static let defaultButtons: [String: ButtonAction] = [
+        MouseButton.back.key: .of(.back),
+        MouseButton.forward.key: .of(.forward),
+        MouseButton.gesture.key: .of(.missionControl),
+    ]
+
     init() {
-        buttons[MouseButton.gesture.key] = .of(.missionControl)
+        buttons = Self.defaultButtons
     }
 
     func action(for b: MouseButton) -> ButtonAction { buttons[b.key] ?? .native }
@@ -141,7 +147,9 @@ struct Config: Codable, Equatable {
     init(from decoder: Decoder) throws {
         self.init()
         let c = try decoder.container(keyedBy: CodingKeys.self)
-        buttons = try c.decodeIfPresent([String: ButtonAction].self, forKey: .buttons) ?? buttons
+        // Buttons never set by the user pick up the current defaults; an explicit choice (even "Default") is kept.
+        let saved = try c.decodeIfPresent([String: ButtonAction].self, forKey: .buttons) ?? [:]
+        buttons = buttons.merging(saved) { _, user in user }
         gesturesEnabled = try c.decodeIfPresent(Bool.self, forKey: .gesturesEnabled) ?? gesturesEnabled
         gestures = try c.decodeIfPresent([String: ButtonAction].self, forKey: .gestures) ?? gestures
         dpi = try c.decodeIfPresent(Int.self, forKey: .dpi) ?? dpi
